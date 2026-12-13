@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Sloppy Calculator</title>
+  <link rel="stylesheet" href="styles.css" />
+
+  <link rel="icon" type="image/png" href="img/icon-192.png">
+  <link rel="apple-touch-icon" href="img/icon-192.png">
+
+  <!-- PWA Essential Meta Tags -->
+  <link rel="manifest" href="manifest.json">
+  <meta name="theme-color" content="#2c3e50">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="SloppyCalc">
+</head>
+<body>
+  <main class="calc-shell" aria-label="Smart Calculator">
+    <!-- Top bar: Angle mode toggle, cursor/history/menu status, and Menu button -->
+    <header class="top-bar">
+      <div class="status-group">
+        <button id="btn-mode" class="badge-btn" type="button" aria-label="Toggle angle mode between degrees and radians">DEG</button>
+        <span id="view-coords" class="coords" aria-live="polite">CUR 0 | H0</span>
+      </div>
+      <button id="btn-menu" class="btn btn-menu" type="button">MENU</button>
+    </header>
+
+    <!-- Display frame: history above + editable prompt at bottom, with scrollbars -->
+    <section id="screen-frame" class="screen-frame" aria-label="Calculator Display">
+      <pre id="display-grid" class="display-grid" aria-live="polite"></pre>
+    </section>
+
+    <!-- 4-way navigational pad: Up/Down recall history or move menu; Left/Right cursor or back/enter -->
+    <nav class="dpad-bar" aria-label="Display and Menu Navigation">
+      <button class="btn btn-nav" data-nav="up" type="button" aria-label="Previous history or move up">▲</button>
+      <button class="btn btn-nav" data-nav="down" type="button" aria-label="Next history or move down">▼</button>
+      <button class="btn btn-nav" data-nav="left" type="button" aria-label="Move cursor left or go back">◀</button>
+      <button class="btn btn-nav" data-nav="right" type="button" aria-label="Move cursor right or open">▶</button>
+      <button class="btn btn-nav btn-select" data-nav="select" type="button" aria-label="Select or evaluate">OK</button>
+    </nav>
+
+    <!-- Main mobile calculator keypad -->
+    <section class="keypad" aria-label="Calculator Keypad">
+      <!-- Row 1 -->
+      <button class="btn btn-fn" data-insert="sin(" type="button">sin</button>
+      <button class="btn btn-fn" data-insert="cos(" type="button">cos</button>
+      <button class="btn btn-fn" data-insert="tan(" type="button">tan</button>
+      <button class="btn btn-fn" data-insert="sqrt(" type="button">√</button>
+      <button class="btn btn-action" data-action="clear" type="button">AC</button>
+
+      <!-- Row 2 -->
+      <button class="btn btn-fn" data-insert="log(" type="button">log</button>
+      <button class="btn btn-fn" data-insert="ln(" type="button">ln</button>
+      <button class="btn btn-fn" data-insert="(" type="button">(</button>
+      <button class="btn btn-fn" data-insert=")" type="button">)</button>
+      <button class="btn btn-action" data-action="backspace" type="button">DEL</button>
+
+      <!-- Row 3 -->
+      <button class="btn btn-num" data-insert="7" type="button">7</button>
+      <button class="btn btn-num" data-insert="8" type="button">8</button>
+      <button class="btn btn-num" data-insert="9" type="button">9</button>
+      <button class="btn btn-op" data-insert="/" type="button">÷</button>
+      <button class="btn btn-fn" data-insert="^" type="button">xʸ</button>
+
+      <!-- Row 4 -->
+      <button class="btn btn-num" data-insert="4" type="button">4</button>
+      <button class="btn btn-num" data-insert="5" type="button">5</button>
+      <button class="btn btn-num" data-insert="6" type="button">6</button>
+      <button class="btn btn-op" data-insert="*" type="button">×</button>
+      <button class="btn btn-fn" data-insert="ANS" type="button">ANS</button>
+
+      <!-- Row 5 -->
+      <button class="btn btn-num" data-insert="1" type="button">1</button>
+      <button class="btn btn-num" data-insert="2" type="button">2</button>
+      <button class="btn btn-num" data-insert="3" type="button">3</button>
+      <button class="btn btn-op" data-insert="-" type="button">−</button>
+      <button class="btn btn-fn" data-action="var-menu" type="button">VAR</button>
+
+      <!-- Row 6 -->
+      <button class="btn btn-num" data-insert="0" type="button">0</button>
+      <button class="btn btn-num" data-insert="." type="button">.</button>
+      <button class="btn btn-num" data-insert="," type="button">,</button>
+      <button class="btn btn-op" data-insert="+" type="button">+</button>
+      <button class="btn btn-equals" data-action="evaluate" type="button">=</button>
+    </section>
+  </main>
+
+  <script>
+    if ('serviceWorker' in navigator) {
+        window.addEventListener('load', () => {
+            navigator.serviceWorker.register('sw.js').then(reg => {
+                console.log('Service Worker registered successfully.', reg);
+            }).catch(err => {
+                console.warn('Service Worker registration failed:', err);
+            });
+        });
+    }
+  </script>
+  <script src="app.js"></script>
+</body>
+</html>
