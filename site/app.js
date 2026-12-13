@@ -237,6 +237,16 @@ const state = {
     values: [12, 15, 18, 22, 22, 25, 28, 31, 34, 38],
     classSize: 10,
     startBound: 10,
+    continuous: true,
+  },
+  groupedFreqData: {
+    classes: [
+      { low: 40, high: 42, f: 5 },
+      { low: 43, high: 45, f: 18 },
+      { low: 46, high: 48, f: 42 },
+      { low: 49, high: 51, f: 27 },
+      { low: 52, high: 54, f: 8 },
+    ],
   },
   history: [],
   historyIndex: -1,
@@ -327,13 +337,54 @@ function parseNumberListInput(raw) {
 }
 
 /**
+ * Parses grouped classes and frequencies like "40-42:5, 43-45:18".
+ */
+function parseGroupedClassesInput(raw) {
+  const items = raw
+    .split(/[;\n,]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (!items.length) {
+    throw new Error("Enter at least 1 class");
+  }
+
+  const parsed = [];
+  for (const item of items) {
+    const match = item.match(
+      /^\s*(-?\d+(?:\.\d+)?)\s*-\s*(-?\d+(?:\.\d+)?)\s*(?:[:=|\s])\s*(\d+(?:\.\d+)?)\s*$/
+    );
+    if (!match) {
+      throw new Error(`Use lower-upper:f (bad: ${item})`);
+    }
+    const low = Number(match[1]);
+    const high = Number(match[2]);
+    const f = Number(match[3]);
+    if (!Number.isFinite(low) || !Number.isFinite(high) || !Number.isFinite(f)) {
+      throw new Error(`Invalid number in: ${item}`);
+    }
+    if (high < low) {
+      throw new Error(`Upper < lower in: ${item}`);
+    }
+    if (f < 0) {
+      throw new Error(`Frequency < 0 in: ${item}`);
+    }
+    parsed.push({ low, high, f });
+  }
+  return parsed;
+}
+
+function formatGroupedClassesText(classes) {
+  return classes.map((c) => `${fmtNum(c.low)}-${fmtNum(c.high)}:${fmtNum(c.f)}`).join(", ");
+}
+
+/**
  * Computes quartile details, median details, and mode details for raw/grouped data.
+ * Uses true lower class boundaries (lcb) and true class widths (width).
  */
 function computeDetailedQuartilesMedianMode(vals, rows, sumF, h) {
   const sorted = [...vals].sort((a, b) => a - b);
   const nRaw = sorted.length;
 
-  // Raw data quartiles (Tukey halves / median of halves)
   const halfIdx = Math.floor(nRaw / 2);
   const lowerHalf = sorted.slice(0, halfIdx);
   const upperHalf = nRaw % 2 === 0 ? sorted.slice(halfIdx) : sorted.slice(halfIdx + 1);
@@ -343,7 +394,6 @@ function computeDetailedQuartilesMedianMode(vals, rows, sumF, h) {
   const iqrRaw = q3Raw - q1Raw;
   const qDevRaw = iqrRaw / 2;
 
-  // Grouped quartile & median helper via cumulative frequency
   const findClassByPos = (posVal) => {
     if (!rows.length) return null;
     for (let i = 0; i < rows.length; i++) {
@@ -363,8 +413,12 @@ function computeDetailedQuartilesMedianMode(vals, rows, sumF, h) {
     if (!match) {
       return { value: 0, pos, l: 0, cfPrev: 0, f: 1, h: h || 1 };
     }
-    const stepH = h > 0 ? h : 1;
-    const l = match.row.low;
+    const rowWidth =
+      Number.isFinite(match.row.width) && match.row.width > 0
+        ? match.row.width
+        : Math.max(0, match.row.high - match.row.low);
+    const stepH = h > 0 ? h : rowWidth > 0 ? rowWidth : 1;
+    const l = Number.isFinite(match.row.lcb) ? match.row.lcb : match.row.low;
     const cfPrev = match.prevCf;
     const f = match.row.f > 0 ? match.row.f : 1;
     const value = l + ((pos - cfPrev) / f) * stepH;
@@ -377,7 +431,6 @@ function computeDetailedQuartilesMedianMode(vals, rows, sumF, h) {
   const iqrGrp = q3Grp.value - q1Grp.value;
   const qDevGrp = iqrGrp / 2;
 
-  // Raw mode (most frequent value(s))
   const rawCounts = new Map();
   let bestRawCount = 0;
   for (const v of vals) {
@@ -391,19 +444,22 @@ function computeDetailedQuartilesMedianMode(vals, rows, sumF, h) {
   }
   const modeRaw = rawModes.length ? rawModes[0] : 0;
 
-  // Grouped mode via modal class: L + ((f1 - f0) / (2*f1 - f0 - f2)) * h
   let modalIdx = 0;
   for (let i = 1; i < rows.length; i++) {
     if (rows[i].f > rows[modalIdx].f) {
       modalIdx = i;
     }
   }
-  const modalRow = rows[modalIdx] || { low: 0, f: 0 };
-  const lMode = modalRow.low || 0;
+  const modalRow = rows[modalIdx] || { low: 0, high: 0, lcb: 0, width: 0, f: 0 };
+  const lMode = Number.isFinite(modalRow.lcb) ? modalRow.lcb : modalRow.low || 0;
   const f1 = modalRow.f || 0;
   const f0 = modalIdx > 0 ? rows[modalIdx - 1].f : 0;
   const f2 = modalIdx < rows.length - 1 ? rows[modalIdx + 1].f : 0;
-  const hMode = h > 0 ? h : 1;
+  const modalWidth =
+    Number.isFinite(modalRow.width) && modalRow.width > 0
+      ? modalRow.width
+      : Math.max(0, (modalRow.high || 0) - (modalRow.low || 0));
+  const hMode = h > 0 ? h : modalWidth > 0 ? modalWidth : 1;
   const denomMode = 2 * f1 - f0 - f2;
   const modeGrp = denomMode !== 0 ? lMode + ((f1 - f0) / denomMode) * hMode : lMode;
 
@@ -435,92 +491,7 @@ function computeDetailedQuartilesMedianMode(vals, rows, sumF, h) {
   };
 }
 
-/**
- * Builds complete grouped & raw statistics plus frequency table rows.
- * When classSize === 0, every value is its own class row with frequency f = 1.
- */
-function computeFrequencyTable() {
-  const vals = state.freqData.values;
-  const h =
-    Number.isFinite(state.freqData.classSize) && state.freqData.classSize >= 0
-      ? state.freqData.classSize
-      : 10;
-  const minVal = vals.length > 0 ? Math.min(...vals) : state.freqData.startBound;
-  const maxVal = vals.length > 0 ? Math.max(...vals) : state.freqData.startBound + h;
-  const start = Number.isFinite(state.freqData.startBound)
-    ? state.freqData.startBound
-    : minVal;
-
-  const totalN = vals.length;
-  const rawRows = [];
-  let sumF = 0;
-  let sumFX = 0;
-  let cf = 0;
-  let crf = 0;
-
-  if (h === 0) {
-    for (let i = 0; i < vals.length; i++) {
-      const v = Number(vals[i].toPrecision(10));
-      const f = 1;
-      cf += f;
-      sumF += f;
-      const rf = totalN > 0 ? f / totalN : 0;
-      crf = totalN > 0 ? Math.min(1, crf + rf) : 0;
-      const fx = f * v;
-      sumFX += fx;
-
-      rawRows.push({
-        low: v,
-        high: v,
-        label: `[${fmtNum(v)},${fmtNum(v)}]`,
-        cb: `${fmtNum(v)}-${fmtNum(v)}`,
-        mid: v,
-        f,
-        cf,
-        rf,
-        crf,
-        fx,
-      });
-    }
-  } else {
-    const upperLimit = Math.max(maxVal, start + h);
-    const classCount = Math.max(1, Math.ceil((upperLimit - start) / h));
-
-    for (let i = 0; i < classCount; i++) {
-      const low = Number((start + i * h).toPrecision(10));
-      const high = Number((low + h).toPrecision(10));
-      const halfGap = h >= 1 ? 0.5 : h * 0.05;
-      const lcb = Number((low - halfGap).toPrecision(10));
-      const ucb = Number((high + halfGap).toPrecision(10));
-      const mid = Number(((low + high) / 2).toPrecision(10));
-      const isLast = i === classCount - 1;
-
-      const f = vals.filter((v) =>
-        isLast ? v >= low && v <= high : v >= low && v < high
-      ).length;
-
-      cf += f;
-      sumF += f;
-      const rf = totalN > 0 ? f / totalN : 0;
-      crf = totalN > 0 ? Math.min(1, crf + rf) : 0;
-      const fx = f * mid;
-      sumFX += fx;
-
-      rawRows.push({
-        low,
-        high,
-        label: `[${low},${high}${isLast ? "]" : ")"}`,
-        cb: `${lcb}-${ucb}`,
-        mid,
-        f,
-        cf,
-        rf,
-        crf,
-        fx,
-      });
-    }
-  }
-
+function finalizeStatsFromRows(rawRows, { totalN, h, start, sumF, sumFX, representativeVals }) {
   const mean = sumF > 0 ? sumFX / sumF : 0;
   let sumFDX = 0;
   let sumFD2 = 0;
@@ -543,21 +514,27 @@ function computeFrequencyTable() {
     };
   });
 
-  const rangeVal = totalN > 0 ? maxVal - minVal : 0;
+  // Always compute min/max across all rows so range is never negative
+  const lowerBounds = rows.map((r) => (Number.isFinite(r.lcb) ? r.lcb : r.low));
+  const upperBounds = rows.map((r) => (Number.isFinite(r.ucb) ? r.ucb : r.high));
+  const minBound = lowerBounds.length > 0 ? Math.min(...lowerBounds) : 0;
+  const maxBound = upperBounds.length > 0 ? Math.max(...upperBounds) : 0;
+  const rangeVal = rows.length > 0 ? Number((maxBound - minBound).toPrecision(10)) : 0;
+
   const mdMean = sumF > 0 ? sumFDX / sumF : 0;
   const varSample = sumF > 1 ? sumFD2 / (sumF - 1) : 0;
   const sdSample = Math.sqrt(varSample);
   const varPop = sumF > 0 ? sumFD2 / sumF : 0;
   const sdPop = Math.sqrt(varPop);
 
-  const details = computeDetailedQuartilesMedianMode(vals, rows, sumF, h);
+  const details = computeDetailedQuartilesMedianMode(representativeVals, rows, sumF, h);
 
   return {
     totalN,
     h,
     start,
-    minVal,
-    maxVal,
+    minBound,
+    maxBound,
     sumF,
     sumFX,
     sumFDX,
@@ -576,6 +553,200 @@ function computeFrequencyTable() {
     details,
     rows,
   };
+}
+
+/**
+ * Builds complete grouped & raw statistics plus frequency table rows.
+ * When classSize === 0, sorts distinct values ascending and aggregates duplicate frequencies.
+ */
+function computeFrequencyTable() {
+  const vals = state.freqData.values;
+  const h =
+    Number.isFinite(state.freqData.classSize) && state.freqData.classSize >= 0
+      ? state.freqData.classSize
+      : 10;
+  const continuous = Boolean(state.freqData.continuous);
+  const minVal = vals.length > 0 ? Math.min(...vals) : state.freqData.startBound;
+  const maxVal = vals.length > 0 ? Math.max(...vals) : state.freqData.startBound + h;
+  const start = Number.isFinite(state.freqData.startBound)
+    ? state.freqData.startBound
+    : minVal;
+
+  const totalN = vals.length;
+  const rawRows = [];
+  let sumF = 0;
+  let sumFX = 0;
+  let cf = 0;
+  let crf = 0;
+
+  if (h === 0) {
+    const sortedVals = [...vals].sort((a, b) => a - b);
+    const groupedMap = new Map();
+    for (const rawV of sortedVals) {
+      const v = Number(rawV.toPrecision(10));
+      groupedMap.set(v, (groupedMap.get(v) || 0) + 1);
+    }
+
+    for (const [v, f] of groupedMap.entries()) {
+      cf += f;
+      sumF += f;
+      const rf = totalN > 0 ? f / totalN : 0;
+      crf = totalN > 0 ? Math.min(1, crf + rf) : 0;
+      const fx = f * v;
+      sumFX += fx;
+
+      rawRows.push({
+        low: v,
+        high: v,
+        lcb: v,
+        ucb: v,
+        width: 0,
+        label: `${fmtNum(v)}`,
+        cb: `${fmtNum(v)}`,
+        mid: v,
+        f,
+        cf,
+        rf,
+        crf,
+        fx,
+      });
+    }
+  } else {
+    const upperLimit = Math.max(maxVal, start + h);
+    const classCount = Math.max(1, Math.ceil((upperLimit - start) / h));
+
+    for (let i = 0; i < classCount; i++) {
+      const low = Number((start + i * h).toPrecision(10));
+      const high = Number((low + h).toPrecision(10));
+      const mid = Number(((low + high) / 2).toPrecision(10));
+      const isLast = i === classCount - 1;
+
+      const f = continuous
+        ? vals.filter((v) =>
+            isLast ? v >= low && v <= high : v >= low && v < high
+          ).length
+        : vals.filter((v) => v >= low && v <= high).length;
+
+      cf += f;
+      sumF += f;
+      const rf = totalN > 0 ? f / totalN : 0;
+      crf = totalN > 0 ? Math.min(1, crf + rf) : 0;
+      const fx = f * mid;
+      sumFX += fx;
+
+      const label = continuous
+        ? `[${fmtNum(low)},${fmtNum(high)}${isLast ? "]" : ")"}`
+        : `${fmtNum(low)}-${fmtNum(high)}`;
+
+      rawRows.push({
+        low,
+        high,
+        lcb: low,
+        ucb: high,
+        width: h,
+        label,
+        cb: `${fmtNum(low)}-${fmtNum(high)}`,
+        mid,
+        f,
+        cf,
+        rf,
+        crf,
+        fx,
+      });
+    }
+  }
+
+  return finalizeStatsFromRows(rawRows, {
+    totalN,
+    h,
+    start,
+    sumF,
+    sumFX,
+    representativeVals: vals,
+  });
+}
+
+/**
+ * Computes table & statistics directly from user-defined classes (lower-upper) and frequencies.
+ */
+function computeGroupedFrequencyTable() {
+  const classes = [...state.groupedFreqData.classes].sort((a, b) => a.low - b.low);
+  const totalN = classes.reduce((acc, c) => acc + c.f, 0);
+  const rawRows = [];
+  const repVals = [];
+  let sumF = 0;
+  let sumFX = 0;
+  let cf = 0;
+  let crf = 0;
+
+  let defaultHalfGap = 0;
+  if (classes.length >= 2) {
+    const gap = classes[1].low - classes[0].high;
+    defaultHalfGap = gap > 0 ? gap / 2 : 0;
+  } else if (classes.length === 1) {
+    const isInt = Number.isInteger(classes[0].low) && Number.isInteger(classes[0].high);
+    defaultHalfGap = isInt ? 0.5 : 0;
+  }
+
+  for (let i = 0; i < classes.length; i++) {
+    const c = classes[i];
+    const leftGap =
+      i > 0
+        ? Math.max(0, (c.low - classes[i - 1].high) / 2)
+        : defaultHalfGap;
+    const rightGap =
+      i < classes.length - 1
+        ? Math.max(0, (classes[i + 1].low - c.high) / 2)
+        : defaultHalfGap;
+
+    const lcb = Number((c.low - leftGap).toPrecision(10));
+    const ucb = Number((c.high + rightGap).toPrecision(10));
+    const trueWidth = Number((ucb - lcb).toPrecision(10));
+    const mid = Number(((c.low + c.high) / 2).toPrecision(10));
+
+    cf += c.f;
+    sumF += c.f;
+    const rf = totalN > 0 ? c.f / totalN : 0;
+    crf = totalN > 0 ? Math.min(1, crf + rf) : 0;
+    const fx = c.f * mid;
+    sumFX += fx;
+
+    for (let k = 0; k < c.f; k++) {
+      repVals.push(mid);
+    }
+
+    rawRows.push({
+      low: c.low,
+      high: c.high,
+      lcb,
+      ucb,
+      width: trueWidth,
+      label: `${fmtNum(c.low)}-${fmtNum(c.high)}`,
+      cb: `${fmtNum(lcb)}-${fmtNum(ucb)}`,
+      mid,
+      f: c.f,
+      cf,
+      rf,
+      crf,
+      fx,
+    });
+  }
+
+  const primaryWidth =
+    classes.length >= 2
+      ? Number((classes[1].low - classes[0].low).toPrecision(10))
+      : rawRows.length > 0
+        ? rawRows[0].width
+        : 0;
+
+  return finalizeStatsFromRows(rawRows, {
+    totalN,
+    h: primaryWidth,
+    start: rawRows.length > 0 ? rawRows[0].lcb : 0,
+    sumF,
+    sumFX,
+    representativeVals: repVals,
+  });
 }
 
 function applyVariableRename(oldName, rawNewName) {
@@ -638,6 +809,14 @@ function applyTextPromptResult(mode, targetVar, rawValue) {
     state.freqData.startBound = bound;
     state.textPrompt = null;
     refreshFrequencyMenuTop();
+    return;
+  }
+
+  if (mode === "grouped-freq-classes") {
+    const parsedClasses = parseGroupedClassesInput(rawValue);
+    state.groupedFreqData.classes = parsedClasses;
+    state.textPrompt = null;
+    refreshGroupedFrequencyMenuTop();
   }
 }
 
@@ -896,6 +1075,7 @@ function openMenu() {
         { label: "Constants (pi, e, phi...)", kind: "branch", open: openConstantsMenu },
         { label: "Formulas (Stats/Quad/Line)", kind: "branch", open: openFormulasMenu },
         { label: "Frequency Table & Stats", kind: "branch", open: openFrequencyMenu },
+        { label: "Grouped Frequency Table", kind: "branch", open: openGroupedFrequencyMenu },
         { label: "Variables (Set / Rename)", kind: "branch", open: openVariablesMenu },
         {
           label: `Angle Mode: ${state.angleMode}`,
@@ -912,109 +1092,111 @@ function openMenu() {
   renderScreen();
 }
 
-function buildFrequencyEntries() {
-  const t = computeFrequencyTable();
+function formatTableAndStatsEntries(t, editEntries) {
   const d = t.details;
-  const headers = [
-    "Cls",
-    "CB",
-    "x",
-    "f",
-    "CF",
-    "RF",
-    "CRF",
-    "f*x",
-    "|x-mean|",
-    "f*|x-mean|",
-    "(x-mean)^2",
-    "f*(x-mean)^2",
-  ];
-  const alignments = [
-    "left",
-    "left",
-    "right",
-    "right",
-    "right",
-    "right",
-    "right",
-    "right",
-    "right",
-    "right",
-    "right",
-    "right",
-  ];
-  const valueRows = t.rows.map((r) => [
-    r.label,
-    r.cb,
-    fmtNum(r.mid),
-    fmtNum(r.f),
-    fmtNum(r.cf),
-    fmtNum(r.rf),
-    fmtNum(r.crf),
-    fmtNum(r.fx),
-    fmtNum(r.dx),
-    fmtNum(r.fdx),
-    fmtNum(r.d2),
-    fmtNum(r.fd2),
-  ]);
+  const showCbColumn = t.rows.some((r) => r.cb && r.cb !== r.label);
+
+  const headers = showCbColumn
+    ? [
+        "Cls",
+        "CB",
+        "x",
+        "f",
+        "CF",
+        "RF",
+        "CRF",
+        "f*x",
+        "|x-mean|",
+        "f*|x-mean|",
+        "(x-mean)^2",
+        "f*(x-mean)^2",
+      ]
+    : [
+        "Cls",
+        "x",
+        "f",
+        "CF",
+        "RF",
+        "CRF",
+        "f*x",
+        "|x-mean|",
+        "f*|x-mean|",
+        "(x-mean)^2",
+        "f*(x-mean)^2",
+      ];
+
+  const alignments = showCbColumn
+    ? [
+        "left",
+        "left",
+        "right",
+        "right",
+        "right",
+        "right",
+        "right",
+        "right",
+        "right",
+        "right",
+        "right",
+        "right",
+      ]
+    : [
+        "left",
+        "right",
+        "right",
+        "right",
+        "right",
+        "right",
+        "right",
+        "right",
+        "right",
+        "right",
+        "right",
+      ];
+
+  const valueRows = t.rows.map((r) =>
+    showCbColumn
+      ? [
+          r.label,
+          r.cb,
+          fmtNum(r.mid),
+          fmtNum(r.f),
+          fmtNum(r.cf),
+          fmtNum(r.rf),
+          fmtNum(r.crf),
+          fmtNum(r.fx),
+          fmtNum(r.dx),
+          fmtNum(r.fdx),
+          fmtNum(r.d2),
+          fmtNum(r.fd2),
+        ]
+      : [
+          r.label,
+          fmtNum(r.mid),
+          fmtNum(r.f),
+          fmtNum(r.cf),
+          fmtNum(r.rf),
+          fmtNum(r.crf),
+          fmtNum(r.fx),
+          fmtNum(r.dx),
+          fmtNum(r.fdx),
+          fmtNum(r.d2),
+          fmtNum(r.fd2),
+        ]
+  );
 
   const formatted = formatAlignedTable(headers, valueRows, alignments);
-
   const entries = [
-    {
-      label: `Edit Values (${t.totalN} pts): ${state.freqData.values.join(", ")}`,
-      kind: "action",
-      run: () => {
-        invokeQwertyPrompt({
-          mode: "freq-values",
-          label: "Enter data values",
-          initialValue: state.freqData.values.join(", "),
-        });
-      },
-    },
-    {
-      label: `Class Size h = ${fmtNum(t.h)}${t.h === 0 ? " (each val = 1 row, f=1)" : ""}`,
-      kind: "action",
-      run: () => {
-        invokeQwertyPrompt({
-          mode: "freq-class-size",
-          label: "Enter class size (0 = each value own class)",
-          initialValue: t.h,
-        });
-      },
-    },
-    {
-      label: `Start Bound = ${fmtNum(t.start)}`,
-      kind: "action",
-      run: () => {
-        invokeQwertyPrompt({
-          mode: "freq-start-bound",
-          label: "Enter starting class boundary",
-          initialValue: t.start,
-        });
-      },
-    },
-    {
-      label: formatted.headerLine,
-      kind: "note",
-    },
-    {
-      label: formatted.dividerLine,
-      kind: "note",
-    },
+    ...editEntries,
+    { label: formatted.headerLine, kind: "note" },
+    { label: formatted.dividerLine, kind: "note" },
   ];
 
   for (const line of formatted.bodyLines) {
-    entries.push({
-      label: line,
-      kind: "note",
-    });
+    entries.push({ label: line, kind: "note" });
   }
 
-  entries.push({
-    label: formatted.dividerLine,
-    kind: "note",
-  });
+  entries.push({ label: formatted.dividerLine, kind: "note" });
 
   entries.push({
     label: `SUMS: ∑f=${fmtNum(t.sumF)} | ∑(f*x)=${fmtNum(t.sumFX)} | ∑(f*|x-mean|)=${fmtNum(t.sumFDX)} | ∑(f*(x-mean)^2)=${fmtNum(t.sumFD2)}`,
@@ -1022,7 +1204,7 @@ function buildFrequencyEntries() {
   });
 
   entries.push({
-    label: `Range = max - min = ${fmtNum(t.maxVal)} - ${fmtNum(t.minVal)} = ${fmtNum(t.rangeVal)}`,
+    label: `Range = max - min = ${fmtNum(t.maxBound)} - ${fmtNum(t.minBound)} = ${fmtNum(t.rangeVal)}`,
     kind: "note",
   });
 
@@ -1056,7 +1238,6 @@ function buildFrequencyEntries() {
     kind: "note",
   });
 
-  // Detailed Quartile Deviation (Q1, Q3, IQR, QD) with raw & grouped subterms
   entries.push({
     label: `Sorted Data (n=${d.nRaw}): [${d.sorted.map(fmtNum).join(", ")}]`,
     kind: "note",
@@ -1082,13 +1263,11 @@ function buildFrequencyEntries() {
     kind: "note",
   });
 
-  // Detailed Median calculation (raw & grouped formula with subterms)
   entries.push({
     label: `Median (Raw): n=${d.nRaw} -> Med=${fmtNum(d.medRaw)} | Median (Grp): L + ((N/2 - CF_prev)/f)*h = ${fmtNum(d.medGrp.l)} + ((${fmtNum(d.medGrp.pos)} - ${fmtNum(d.medGrp.cfPrev)})/${fmtNum(d.medGrp.f)})*${fmtNum(d.medGrp.h)} = ${fmtNum(d.medGrp.value)}`,
     kind: "note",
   });
 
-  // Detailed Mode calculation (raw & grouped formula with subterms)
   entries.push({
     label: `Mode (Raw): freq=${d.bestRawCount}, vals=[${d.rawModes.map(fmtNum).join(", ")}] -> Mode=${fmtNum(d.modeRaw)} | Mode (Grp): L + ((f1-f0)/(2*f1-f0-f2))*h = ${fmtNum(d.lMode)} + ((${fmtNum(d.f1)}-${fmtNum(d.f0)})/(2*${fmtNum(d.f1)}-${fmtNum(d.f0)}-${fmtNum(d.f2)}))*${fmtNum(d.hMode)} = ${fmtNum(d.modeGrp)}`,
     kind: "note",
@@ -1097,14 +1276,98 @@ function buildFrequencyEntries() {
   return entries;
 }
 
+function buildFrequencyEntries() {
+  const t = computeFrequencyTable();
+  const modeLabel = state.freqData.continuous
+    ? "Continuous [low,high)"
+    : "Discrete [low,high]";
+
+  const editEntries = [
+    {
+      label: `Edit Values (${t.totalN} pts): ${state.freqData.values.join(", ")}`,
+      kind: "action",
+      run: () => {
+        invokeQwertyPrompt({
+          mode: "freq-values",
+          label: "Enter data values",
+          initialValue: state.freqData.values.join(", "),
+        });
+      },
+    },
+    {
+      label: `Interval Type: ${modeLabel}`,
+      kind: "action",
+      run: () => {
+        state.freqData.continuous = !state.freqData.continuous;
+        refreshFrequencyMenuTop();
+      },
+    },
+    {
+      label: `Class Size h = ${fmtNum(t.h)}${t.h === 0 ? " (ungrouped, sorted)" : ""}`,
+      kind: "action",
+      run: () => {
+        invokeQwertyPrompt({
+          mode: "freq-class-size",
+          label: "Enter class size (0 = ungrouped sorted)",
+          initialValue: t.h,
+        });
+      },
+    },
+    {
+      label: `Start Bound = ${fmtNum(t.start)}`,
+      kind: "action",
+      run: () => {
+        invokeQwertyPrompt({
+          mode: "freq-start-bound",
+          label: "Enter starting class boundary",
+          initialValue: t.start,
+        });
+      },
+    },
+  ];
+  return formatTableAndStatsEntries(t, editEntries);
+}
+
+function buildGroupedFrequencyEntries() {
+  const t = computeGroupedFrequencyTable();
+  const formattedList = formatGroupedClassesText(state.groupedFreqData.classes);
+  const editEntries = [
+    {
+      label: `Edit Classes & Freq (${state.groupedFreqData.classes.length} cls, h=${fmtNum(t.h)}, N=${fmtNum(t.totalN)}): ${formattedList}`,
+      kind: "action",
+      run: () => {
+        invokeQwertyPrompt({
+          mode: "grouped-freq-classes",
+          label: "Enter classes as low-high:f (e.g. 40-42:5, 43-45:18)",
+          initialValue: formattedList,
+        });
+      },
+    },
+  ];
+  return formatTableAndStatsEntries(t, editEntries);
+}
+
 function openFrequencyMenu() {
   pushMenuLevel("FREQUENCY TABLE", buildFrequencyEntries());
+}
+
+function openGroupedFrequencyMenu() {
+  pushMenuLevel("GROUPED FREQ TABLE", buildGroupedFrequencyEntries());
 }
 
 function refreshFrequencyMenuTop() {
   const top = currentMenuLevel();
   if (top && top.title === "FREQUENCY TABLE") {
     top.entries = buildFrequencyEntries();
+    top.cursor = Math.min(top.cursor, Math.max(0, top.entries.length - 1));
+  }
+  renderScreen();
+}
+
+function refreshGroupedFrequencyMenuTop() {
+  const top = currentMenuLevel();
+  if (top && top.title === "GROUPED FREQ TABLE") {
+    top.entries = buildGroupedFrequencyEntries();
     top.cursor = Math.min(top.cursor, Math.max(0, top.entries.length - 1));
   }
   renderScreen();
@@ -1314,7 +1577,7 @@ function invokeQwertyRename(varName) {
 function openHelpInfo() {
   pushMenuLevel("GUIDE", [
     { label: "• Stats: mean, median, mode, SD, QD", kind: "note" },
-    { label: "• Freq Table updates cols, sums & stats", kind: "note" },
+    { label: "• Freq & Grouped Freq update cols & stats", kind: "note" },
     { label: "• VAR inserts active variable", kind: "note" },
     { label: "• ▲/▼ history; ◀/▶ cursor |", kind: "note" },
   ]);
