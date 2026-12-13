@@ -90,7 +90,7 @@ body {
   padding: 8px 10px;
   overflow-x: auto;
   overflow-y: auto;
-  touch-action: none;
+  touch-action: auto;
   flex-shrink: 0;
   scrollbar-width: thin;
   scrollbar-color: var(--thumb) var(--bg-screen);
