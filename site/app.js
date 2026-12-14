@@ -248,6 +248,9 @@ const state = {
       { low: 52, high: 54, f: 8 },
     ],
   },
+  valuesCalcData: {
+    values: [10, 12, 15, 18, 20, 22, 24, 28],
+  },
   history: [],
   historyIndex: -1,
   menuOpen: false,
@@ -514,7 +517,6 @@ function finalizeStatsFromRows(rawRows, { totalN, h, start, sumF, sumFX, represe
     };
   });
 
-  // Always compute min/max across all rows so range is never negative
   const lowerBounds = rows.map((r) => (Number.isFinite(r.lcb) ? r.lcb : r.low));
   const upperBounds = rows.map((r) => (Number.isFinite(r.ucb) ? r.ucb : r.high));
   const minBound = lowerBounds.length > 0 ? Math.min(...lowerBounds) : 0;
@@ -551,6 +553,119 @@ function finalizeStatsFromRows(rawRows, { totalN, h, start, sumF, sumFX, represe
     iqr: details.iqrRaw,
     qDev: details.qDevRaw,
     details,
+    rows,
+  };
+}
+
+/**
+ * Computes central tendency and dispersion purely from ungrouped observations x_i.
+ * No frequencies or cumulative frequencies are used; rows are sorted observations x_i
+ * provided as a visual check for hand calculations.
+ */
+function computeUngroupedValuesCalc(vals) {
+  const n = vals.length;
+  const sorted = [...vals].sort((a, b) => a - b);
+
+  const sumX = sorted.reduce((acc, v) => acc + v, 0);
+  const mean = n > 0 ? sumX / n : 0;
+
+  const halfIdx = Math.floor(n / 2);
+  const lowerHalf = sorted.slice(0, halfIdx);
+  const upperHalf = n % 2 === 0 ? sorted.slice(halfIdx) : sorted.slice(halfIdx + 1);
+
+  const p25 = n > 0 ? (lowerHalf.length ? statMedian(lowerHalf) : sorted[0]) : 0;
+  const p50 = n > 0 ? statMedian(sorted) : 0;
+  const p75 = n > 0 ? (upperHalf.length ? statMedian(upperHalf) : sorted[n - 1]) : 0;
+
+  const counts = new Map();
+  let maxFreq = 0;
+  for (const v of sorted) {
+    const next = (counts.get(v) || 0) + 1;
+    counts.set(v, next);
+    if (next > maxFreq) maxFreq = next;
+  }
+  const modeCandidates = [];
+  for (const [val, cnt] of counts.entries()) {
+    if (cnt === maxFreq && maxFreq > 0) modeCandidates.push(val);
+  }
+  const hasUniqueMode = maxFreq > 1 && modeCandidates.length === 1;
+  const modeVal = maxFreq > 1 ? modeCandidates[0] : sorted[0] ?? 0;
+
+  let sumAbsMean = 0;
+  let sumAbsMed = 0;
+  let sumSqMean = 0;
+
+  const rows = sorted.map((x, idx) => {
+    const diffMean = x - mean;
+    const absMean = Math.abs(diffMean);
+    const absMed = Math.abs(x - p50);
+    const sqMean = Math.pow(diffMean, 2);
+
+    sumAbsMean += absMean;
+    sumAbsMed += absMed;
+    sumSqMean += sqMean;
+
+    return {
+      index: idx + 1,
+      x,
+      diffMean,
+      absMean,
+      absMed,
+      sqMean,
+    };
+  });
+
+  const minX = n > 0 ? sorted[0] : 0;
+  const maxX = n > 0 ? sorted[n - 1] : 0;
+  const rangeVal = n > 0 ? Number((maxX - minX).toPrecision(10)) : 0;
+
+  const mdMean = n > 0 ? sumAbsMean / n : 0;
+  const mdMedian = n > 0 ? sumAbsMed / n : 0;
+
+  const varSample = n > 1 ? sumSqMean / (n - 1) : 0;
+  const sdSample = Math.sqrt(varSample);
+
+  const varPop = n > 0 ? sumSqMean / n : 0;
+  const sdPop = Math.sqrt(varPop);
+
+  const iqr = p75 - p25;
+  const qDev = iqr / 2;
+
+  const cvSample = mean !== 0 ? (sdSample / Math.abs(mean)) * 100 : 0;
+  const cvPop = mean !== 0 ? (sdPop / Math.abs(mean)) * 100 : 0;
+  const stdError = n > 0 ? sdSample / Math.sqrt(n) : 0;
+
+  return {
+    n,
+    sorted,
+    lowerHalf,
+    upperHalf,
+    sumX,
+    mean,
+    p25,
+    p50,
+    p75,
+    maxFreq,
+    modeCandidates,
+    hasUniqueMode,
+    modeVal,
+    minX,
+    maxX,
+    rangeVal,
+    sumAbsMean,
+    sumAbsMed,
+    sumSqMean,
+    mdMean,
+    mdMedian,
+    varSample,
+    sdSample,
+    varPop,
+    sdPop,
+    iqr,
+    qDev,
+    cvSample,
+    cvPop,
+    stdError,
     rows,
   };
 }
@@ -817,6 +932,14 @@ function applyTextPromptResult(mode, targetVar, rawValue) {
     state.groupedFreqData.classes = parsedClasses;
     state.textPrompt = null;
     refreshGroupedFrequencyMenuTop();
+    return;
+  }
+
+  if (mode === "calc-from-values") {
+    const parsed = parseNumberListInput(rawValue);
+    state.valuesCalcData.values = parsed;
+    state.textPrompt = null;
+    refreshValuesCalcMenuTop();
   }
 }
 
@@ -1076,6 +1199,7 @@ function openMenu() {
         { label: "Formulas (Stats/Quad/Line)", kind: "branch", open: openFormulasMenu },
         { label: "Frequency Table & Stats", kind: "branch", open: openFrequencyMenu },
         { label: "Grouped Frequency Table", kind: "branch", open: openGroupedFrequencyMenu },
+        { label: "Calculation from Values", kind: "branch", open: openValuesCalcMenu },
         { label: "Variables (Set / Rename)", kind: "branch", open: openVariablesMenu },
         {
           label: `Angle Mode: ${state.angleMode}`,
@@ -1089,6 +1213,151 @@ function openMenu() {
       ],
     },
   ];
+  renderScreen();
+}
+
+function buildValuesCalcEntries() {
+  const t = computeUngroupedValuesCalc(state.valuesCalcData.values);
+
+  const headers = ["i", "x", "x-mean", "|x-mean|", "(x-mean)^2"];
+  const alignments = ["right", "right", "right", "right", "right"];
+
+  const valueRows = t.rows.map((r) => [
+    String(r.index),
+    fmtNum(r.x),
+    fmtNum(r.diffMean),
+    fmtNum(r.absMean),
+    fmtNum(r.sqMean),
+  ]);
+
+  const formatted = formatAlignedTable(headers, valueRows, alignments);
+
+  const modeSummary =
+    t.maxFreq > 1
+      ? t.hasUniqueMode
+        ? `Mode = ${fmtNum(t.modeVal)} (occurs ${t.maxFreq} times)`
+        : `Mode = ${t.modeCandidates.map(fmtNum).join(", ")} (tied at ${t.maxFreq}x; first=${fmtNum(t.modeVal)})`
+      : `Mode = none (each value occurs once; first=${fmtNum(t.modeVal)})`;
+
+  const entries = [
+    {
+      label: `Edit Values (n=${t.n}): ${state.valuesCalcData.values.join(", ")}`,
+      kind: "action",
+      run: () => {
+        invokeQwertyPrompt({
+          mode: "calc-from-values",
+          label: "Enter ungrouped values (comma/space separated)",
+          initialValue: state.valuesCalcData.values.join(", "),
+        });
+      },
+    },
+    {
+      label: `Sorted x (n=${t.n}): [${t.sorted.map(fmtNum).join(", ")}]`,
+      kind: "note",
+    },
+    { label: formatted.headerLine, kind: "note" },
+    { label: formatted.dividerLine, kind: "note" },
+  ];
+
+  for (const line of formatted.bodyLines) {
+    entries.push({ label: line, kind: "note" });
+  }
+
+  entries.push({ label: formatted.dividerLine, kind: "note" });
+
+  entries.push({
+    label: `Totals: ∑x=${fmtNum(t.sumX)} | ∑|x-mean|=${fmtNum(t.sumAbsMean)} | ∑|x-Med|=${fmtNum(t.sumAbsMed)} | ∑(x-mean)^2=${fmtNum(t.sumSqMean)}`,
+    kind: "note",
+  });
+
+  entries.push({
+    label: `[CENTRAL TENDENCY] Mean (x̄) = ∑x / n = ${fmtNum(t.sumX)} / ${Math.max(1, t.n)} = ${fmtNum(t.mean)}`,
+    kind: "note",
+  });
+
+  entries.push({
+    label: `[CENTRAL TENDENCY] Median (P50 / Q2) = middle of sorted n=${t.n} -> ${fmtNum(t.p50)}`,
+    kind: "note",
+  });
+
+  entries.push({
+    label: `[CENTRAL TENDENCY] ${modeSummary}`,
+    kind: "note",
+  });
+
+  entries.push({
+    label: `[QUARTILES] P25 (Q1): lower=[${t.lowerHalf.map(fmtNum).join(", ")}] -> ${fmtNum(t.p25)} | P50 (Q2)=${fmtNum(t.p50)} | P75 (Q3): upper=[${t.upperHalf.map(fmtNum).join(", ")}] -> ${fmtNum(t.p75)}`,
+    kind: "note",
+  });
+
+  entries.push({
+    label: `[DISPERSION] Range = max(x) - min(x) = ${fmtNum(t.maxX)} - ${fmtNum(t.minX)} = ${fmtNum(t.rangeVal)}`,
+    kind: "note",
+  });
+
+  entries.push({
+    label: `[DISPERSION] Mean Dev (Mean) = ∑|x - x̄| / n = ${fmtNum(t.sumAbsMean)} / ${Math.max(1, t.n)} = ${fmtNum(t.mdMean)}`,
+    kind: "note",
+  });
+
+  entries.push({
+    label: `[DISPERSION] Mean Dev (Median) = ∑|x - Med| / n = ${fmtNum(t.sumAbsMed)} / ${Math.max(1, t.n)} = ${fmtNum(t.mdMedian)}`,
+    kind: "note",
+  });
+
+  entries.push({
+    label: `[DISPERSION] Interquartile Range (IQR) = Q3 - Q1 = ${fmtNum(t.p75)} - ${fmtNum(t.p25)} = ${fmtNum(t.iqr)}`,
+    kind: "note",
+  });
+
+  entries.push({
+    label: `[DISPERSION] Quartile Dev (QD) = (Q3 - Q1) / 2 = (${fmtNum(t.p75)} - ${fmtNum(t.p25)}) / 2 = ${fmtNum(t.qDev)}`,
+    kind: "note",
+  });
+
+  entries.push({
+    label: `[DISPERSION] Sample Var (s²) = ∑(x - x̄)² / (n - 1) = ${fmtNum(t.sumSqMean)} / ${Math.max(1, t.n - 1)} = ${fmtNum(t.varSample)}`,
+    kind: "note",
+  });
+
+  entries.push({
+    label: `[DISPERSION] Sample SD (s) = sqrt(∑(x - x̄)² / (n - 1)) = sqrt(${fmtNum(t.sumSqMean)} / ${Math.max(1, t.n - 1)}) = ${fmtNum(t.sdSample)}`,
+    kind: "note",
+  });
+
+  entries.push({
+    label: `[DISPERSION] Pop Var (σ²) = ∑(x - x̄)² / n = ${fmtNum(t.sumSqMean)} / ${Math.max(1, t.n)} = ${fmtNum(t.varPop)}`,
+    kind: "note",
+  });
+
+  entries.push({
+    label: `[DISPERSION] Pop SD (σ) = sqrt(∑(x - x̄)² / n) = sqrt(${fmtNum(t.sumSqMean)} / ${Math.max(1, t.n)}) = ${fmtNum(t.sdPop)}`,
+    kind: "note",
+  });
+
+  entries.push({
+    label: `[DISPERSION] Coeff of Var (CV%) = (s / x̄) * 100 = (${fmtNum(t.sdSample)} / ${fmtNum(t.mean)}) * 100 = ${fmtNum(t.cvSample)}% (Pop CV=${fmtNum(t.cvPop)}%)`,
+    kind: "note",
+  });
+
+  entries.push({
+    label: `[DISPERSION] Std Error (SE) = s / sqrt(n) = ${fmtNum(t.sdSample)} / sqrt(${Math.max(1, t.n)}) = ${fmtNum(t.stdError)}`,
+    kind: "note",
+  });
+
+  return entries;
+}
+
+function openValuesCalcMenu() {
+  pushMenuLevel("CALC FROM VALUES", buildValuesCalcEntries());
+}
+
+function refreshValuesCalcMenuTop() {
+  const top = currentMenuLevel();
+  if (top && top.title === "CALC FROM VALUES") {
+    top.entries = buildValuesCalcEntries();
+    top.cursor = Math.min(top.cursor, Math.max(0, top.entries.length - 1));
+  }
   renderScreen();
 }
 
@@ -1577,7 +1846,7 @@ function invokeQwertyRename(varName) {
 function openHelpInfo() {
   pushMenuLevel("GUIDE", [
     { label: "• Stats: mean, median, mode, SD, QD", kind: "note" },
-    { label: "• Freq & Grouped Freq update cols & stats", kind: "note" },
+    { label: "• Freq, Grouped & Calc Values update live", kind: "note" },
     { label: "• VAR inserts active variable", kind: "note" },
     { label: "• ▲/▼ history; ◀/▶ cursor |", kind: "note" },
   ]);
